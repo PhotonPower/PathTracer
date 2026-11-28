@@ -640,4 +640,39 @@ for m in (WHITE_T, COAT):
         assert abs(up_light[m][method] / up_light[m]["light"] - 1) < 0.04, (m, method, up_light[m])
 assert not probe.sample_material(LACQUER, up_, (0.3, 0.0, 0.954), 10, SEED)[2].any()   # only a mirror: specular
 
+# ---- ray sets (the rays leaving a luminaire): a collimated beam puts its flux on the floor, rays
+# drawn from an isotropic point give what the point gives, bidirectional = light tracing (no
+# connection may end on a ray), path tracing cannot see them
+assert "rays" in pt.FEATURES
+rng_r = np.random.default_rng(1)
+xy = rng_r.uniform(-10, 10, (400, 2))
+beam = {"p": np.column_stack([xy, np.full(400, 97.0)]), "d": np.tile([0.0, 0.0, -1.0], (400, 1)),
+        "nm": np.full(400, 550.0), "power": rng_r.uniform(0.5, 1.5, 400)}
+floor_up = rect((-100, -100, 0), (200, 0, 0), (0, 200, 0))
+ceiling = rect((-100, -100, 100), (0, 200, 0), (200, 0, 0))
+dark = scene_of([floor_up, ceiling], [BLACK, BLACK], [{"name": "beam", "flux": 2.0, "rays": beam}])
+assert list(dark.src_is_rays) == [True]
+assert abs(values(dark, pt.TexelSensor(dark, [0], 4), "light", 20_000, 1).sum() - 2.0) < 1e-9
+assert values(dark, pt.TexelSensor(dark, [0], 4), "path", 5_000, 1).sum() == 0.0
+z_r = 1 - 2 * rng_r.random(200_000)
+phi_r = 2 * math.pi * rng_r.random(200_000)
+r_r = np.sqrt(1 - z_r * z_r)
+iso = {"p": np.tile([0.0, 0.0, 50.0], (200_000, 1)),
+       "d": np.column_stack([r_r * np.cos(phi_r), r_r * np.sin(phi_r), z_r]), "nm": np.full(200_000, 550.0),
+       "power": np.ones(200_000)}
+by_rays = scene_of([floor_up, ceiling], [BLACK, BLACK], [{"name": "rays", "flux": 1.0, "rays": iso}])
+by_point = scene_of([floor_up, ceiling], [BLACK, BLACK], [point((0, 0, 50))])
+a_r = values(by_rays, pt.TexelSensor(by_rays, [0], 4), "light", 200_000, 1).sum()
+b_r = values(by_point, pt.TexelSensor(by_point, [0], 4), "light", 200_000, 1).sum()
+assert abs(a_r / b_r - 1) < 0.02, (a_r, b_r)
+room = scene_of([floor_up, ceiling], [WHITE, BLACK], [{"name": "beam", "flux": 2.0, "rays": beam}])
+light_r = values(room, pt.TexelSensor(room, [1], 4), "light", 400_000, 3).sum()
+bidir_r = values(room, pt.TexelSensor(room, [1], 4), "bidir", 200_000, 3).sum()
+assert abs(bidir_r / light_r - 1) < 0.02, (bidir_r, light_r)
+try:
+    scene_of([floor_up], [BLACK], [{"name": "bad", "flux": 1.0, "rays": {**beam, "nm": beam["nm"][:5]}}])
+    raise AssertionError("not refused")
+except ValueError as e:
+    assert "for each ray" in str(e), e
+
 print(f"ok ({time.time() - started:.1f} s)")

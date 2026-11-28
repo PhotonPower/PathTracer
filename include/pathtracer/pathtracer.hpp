@@ -295,13 +295,18 @@ struct SourceSpec {
   std::vector<std::pair<double, double>> spectrum{{550.0, 1.0}};
   std::shared_ptr<const Distribution> distribution;
   Vec3 axis{0, 0, -1};
+  /// A ray set (e.g. the rays leaving a Raytatouille luminaire): per ray position (mm), direction,
+  /// wavelength (nm) and power (relative; the flux is shared in proportion). Delta in position and
+  /// direction: only light tracing and bidirectional paths reach it. Empty: no ray set.
+  std::vector<Vec3> ray_p, ray_d;
+  std::vector<double> ray_nm, ray_power;
 };
 
 struct Emission {
   Vec3 p, ns, ng, d;
   int src = 0, channel = 0;
   double pdf_pos = 1, pdf_dir = 1;
-  bool ok = true, point = false;
+  bool ok = true, point = false, ray = false;
 };
 
 class Scene {
@@ -323,7 +328,7 @@ class Scene {
   // sources (one entry per surface source, wire source and point)
   std::vector<double> src_flux, src_prob, src_area, src_sin, src_cos, src_radiance, src_dir_norm;
   std::vector<int> src_sides;
-  std::vector<std::uint8_t> src_is_point, src_is_wire;
+  std::vector<std::uint8_t> src_is_point, src_is_wire, src_is_rays;
   std::vector<Vec3> src_point, src_axis;
   std::vector<std::shared_ptr<const Distribution>> src_measured;
   std::vector<std::string> src_names;
@@ -351,6 +356,9 @@ class Scene {
   std::vector<std::vector<double>> src_face_cum_;  // cumulative face areas per source
   std::vector<std::vector<Vec3>> wire_a_, wire_b_;
   std::vector<std::vector<double>> wire_cum_;
+  std::vector<std::vector<Vec3>> ray_p_, ray_d_;   // ray sets: start (a little ahead), direction
+  std::vector<std::vector<double>> ray_nm_, ray_cum_;  // wavelength, cumulative power share
+  std::vector<std::vector<int>> ray_channel_;
   std::vector<double> src_spectrum_;  // [source x channel], rows sum to 1
   std::vector<double> src_cum_, spectrum_cum_;
 };

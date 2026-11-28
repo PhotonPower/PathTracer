@@ -136,7 +136,7 @@ Method method_from(const std::string& name) {
 PYBIND11_MODULE(_core, m) {
   m.doc() = "PathTracer kernel (C++): light transport on trimmed NURBS geometry";
   m.attr("KINDS") = std::vector<std::string>(kKindNames, kKindNames + kKinds);
-  m.attr("FEATURES") = py::make_tuple("tabulated");
+  m.attr("FEATURES") = py::make_tuple("tabulated", "rays");
   m.attr("METHODS") = std::vector<std::string>{"light", "path", "bidir", "photon"};
 
   py::class_<Mesh>(m, "Mesh")
@@ -277,6 +277,21 @@ PYBIND11_MODULE(_core, m) {
           if (d.contains("distribution") && !d["distribution"].is_none())
             s.distribution = d["distribution"].cast<std::shared_ptr<Distribution>>();
           if (d.contains("axis") && !d["axis"].is_none()) s.axis = vec_from(d["axis"]);
+          if (d.contains("rays") && !d["rays"].is_none()) {  // a ray set: p, d (n x 3), nm, power (n)
+            const auto r = d["rays"].cast<py::dict>();
+            auto column = [&](const char* key) {
+              const auto a = py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(r[key]);
+              if (!a) throw std::invalid_argument("source '" + s.name + "': rays need numeric " + key);
+              return std::vector<double>(a.data(), a.data() + a.size());
+            };
+            const auto p = column("p"), dd = column("d");
+            if (p.size() % 3 || dd.size() % 3)
+              throw std::invalid_argument("source '" + s.name + "': the ray set needs p, d, nm and power for each ray");
+            for (std::size_t i = 0; i + 2 < p.size(); i += 3) s.ray_p.push_back({p[i], p[i + 1], p[i + 2]});
+            for (std::size_t i = 0; i + 2 < dd.size(); i += 3) s.ray_d.push_back({dd[i], dd[i + 1], dd[i + 2]});
+            s.ray_nm = column("nm");
+            s.ray_power = column("power");
+          }
           specs.push_back(std::move(s));
         }
         return std::make_unique<Scene>(mesh, Materials(std::move(rows)), entity_material, specs, closed);
@@ -295,6 +310,7 @@ PYBIND11_MODULE(_core, m) {
       .def_property_readonly("src_flux", [](const Scene& s) { return array_of(s.src_flux); })
       .def_property_readonly("src_prob", [](const Scene& s) { return array_of(s.src_prob); })
       .def_property_readonly("src_is_wire", [](const Scene& s) { return flags_of(s.src_is_wire); })
+      .def_property_readonly("src_is_rays", [](const Scene& s) { return flags_of(s.src_is_rays); })
       .def_property_readonly("src_is_point", [](const Scene& s) { return flags_of(s.src_is_point); })
       .def_property_readonly("src_is_measured", [](const Scene& s) {
         std::vector<bool> out;

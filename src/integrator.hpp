@@ -31,6 +31,7 @@ struct Path {
   std::vector<Vertex> v;
   int len = 0;          // valid vertices
   bool point = false;   // vertex 0 is a point (no surface)
+  bool ray = false;     // vertex 0 is a ray of a ray set (delta direction: no connection ends on it)
   int channel = 0;      // number of the path's wavelength
   int escape = -1;      // vertex whose ray left the scene
   Vec3 escape_dir;
