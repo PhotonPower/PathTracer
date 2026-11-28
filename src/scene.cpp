@@ -152,6 +152,12 @@ void Scene::make_sources(const std::vector<SourceSpec>& specs) {
     src_axis.push_back({0, 0, -1});
     src_is_point.push_back(1);
     src_is_wire.push_back(0);
+    src_is_rays.push_back(0);
+    ray_p_.emplace_back();
+    ray_d_.emplace_back();
+    ray_nm_.emplace_back();
+    ray_cum_.emplace_back();
+    ray_channel_.emplace_back();
     src_measured.push_back(nullptr);
     src_names.push_back(spec.name);
     src_faces_.emplace_back();
@@ -165,6 +171,38 @@ void Scene::make_sources(const std::vector<SourceSpec>& specs) {
   for (const SourceSpec& spec : specs) {
     const std::string who = "source '" + spec.name + "'";
     if (spec.flux < 0) throw std::invalid_argument(who + ": negative flux");
+    const std::size_t nr = spec.ray_p.size();
+    if (nr || !spec.ray_d.empty() || !spec.ray_nm.empty() || !spec.ray_power.empty()) {  // a ray set
+      if (!spec.entities.empty() || !spec.points.empty() || !spec.curves.empty())
+        throw std::invalid_argument(who + ": a ray set cannot also be on objects");
+      if (spec.ray_d.size() != nr || spec.ray_nm.size() != nr || spec.ray_power.size() != nr || nr == 0)
+        throw std::invalid_argument(who + ": the ray set needs p, d, nm and power for each ray");
+      double total = 0;
+      for (std::size_t i = 0; i < nr; ++i) {
+        if (spec.ray_power[i] < 0 || !(spec.ray_nm[i] > 0))
+          throw std::invalid_argument(who + ": ray powers must not be negative (and not all 0), wavelengths positive");
+        if (!(norm(spec.ray_d[i]) > 0)) throw std::invalid_argument(who + ": a ray has no direction");
+        total += spec.ray_power[i];
+      }
+      if (!(total > 0))
+        throw std::invalid_argument(who + ": ray powers must not be negative (and not all 0), wavelengths positive");
+      if (spec.flux == 0) continue;
+      std::map<double, double> lines;
+      for (std::size_t i = 0; i < nr; ++i)
+        if (spec.ray_power[i] > 0) lines[spec.ray_nm[i]] += spec.ray_power[i];
+      const std::size_t k = add(spec, spec.flux, lines);
+      src_is_rays[k] = 1;
+      double run = 0;
+      for (std::size_t i = 0; i < nr; ++i) {
+        if (!(spec.ray_power[i] > 0)) continue;
+        const Vec3 d = normalized(spec.ray_d[i]);
+        ray_p_[k].push_back(spec.ray_p[i] + d * (10 * eps));  // off the surface the ray leaves
+        ray_d_[k].push_back(d);
+        ray_nm_[k].push_back(spec.ray_nm[i]);
+        ray_cum_[k].push_back((run += spec.ray_power[i]) / total);
+      }
+      continue;
+    }
     const int kinds = (spec.entities.empty() ? 0 : 1) + (spec.points.empty() ? 0 : 1) + (spec.curves.empty() ? 0 : 1);
     if (kinds > 1)
       throw std::invalid_argument(who + " is on objects of different kinds (surfaces, points, curves): use one "
@@ -274,6 +312,10 @@ void Scene::make_sources(const std::vector<SourceSpec>& specs) {
       channel_prob[j] += src_prob[k] * share;
     }
   }
+  for (std::size_t k = 0; k < n; ++k)  // each ray's channel
+    for (double nm : ray_nm_[k])
+      ray_channel_[k].push_back(static_cast<int>(std::lower_bound(wavelengths.begin(), wavelengths.end(), nm) -
+                                                 wavelengths.begin()));
   materials.set_wavelengths(wavelengths);
 }
 
@@ -289,6 +331,10 @@ Vec3 Scene::measured_axis(int src, const Vec3& n) const {
 }
 
 void Scene::emitted(int src, const Vec3& n, const Vec3& w, double& le, double& pdf) const {
+  if (src_is_rays[src]) {  // a ray set cannot be seen: delta in direction
+    le = pdf = 0;
+    return;
+  }
   if (src_measured[src]) {
     const Vec3 axis = measured_axis(src, n);
     Vec3 a, b;
@@ -339,6 +385,15 @@ Emission Scene::emit(double pick, Rng& rng) const {
     mesh.shade(tri, b1, b2, e.ns, u, v);
     e.ng = mesh.ng[tri];
   };
+  if (src_is_rays[k]) {  // a ray of the set, by its power
+    const std::size_t i = pick_from(ray_cum_[k], rng.next());
+    e.p = ray_p_[k][i];
+    e.d = ray_d_[k][i];
+    e.channel = ray_channel_[k][i];
+    e.pdf_dir = 1;  // (delta: never compared with another way)
+    e.ray = true;
+    return e;
+  }
   if (src_measured[k]) {  // a direction by the measured distribution
     Vec3 axis;
     if (e.point) {

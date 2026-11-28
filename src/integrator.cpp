@@ -176,6 +176,7 @@ void light_subpath(const Scene& sc, const Sensor* sensor, Path& path, int k, dou
   v0.beta = 1.0 / e.pdf_pos;
   v0.pf = e.pdf_pos * sc.spectral_weight(e.src, e.channel);  // point and wavelength
   path.point = e.point;
+  path.ray = e.ray;
   path.channel = e.channel;
   path.len = 1;
   walk(sc, sensor, path, e.d, sc.flux, e.pdf_dir, e.ok, rng, false, false, k, record_cross);
@@ -196,6 +197,7 @@ void eye_subpath(const Scene& sc, const Sensor& sensor, Path& path, int k, doubl
   v0.beta = 1.0 / e.pdf_pos;
   v0.pf = e.pdf_pos;
   path.point = e.point;
+  path.ray = false;
   path.len = 1;
   walk(sc, &sensor, path, e.d, e.beta, e.pdf_dir, e.ok, rng, true, stop_rough, k, false);
 }
@@ -258,9 +260,11 @@ double mis_weight(const Scene& sc, const Sensor& sensor, const Path& L, const Pa
   }
   const bool light_point = s >= 1 && L.point;
   const bool no_image = sensor.camera && n == 2 && sensor.pinhole && light_point;
+  const bool light_ray = s >= 1 && L.ray;  // from a ray of a ray set: its direction is certain
   auto possible = [&](int sp) {
     if (sp == 0) return !light_point;
     if (sp == n) return true;
+    if (sp == 1 && light_ray) return false;
     return !spec[sp - 1] && !spec[sp] && !no_image;
   };
   auto step = [](double r, double num, double den) {
