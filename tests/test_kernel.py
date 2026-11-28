@@ -594,4 +594,50 @@ assert stopped["samples"] == 60_000 and np.allclose(fractions, [0.004, 0.008, 0.
 points, starts = pt.light_paths(lit, 50, 4, SEED)
 assert len(starts) == 51 and starts[-1] == len(points) and points.shape[1] == 3 and (np.diff(starts) >= 2).all()
 
+# ---- tabulated materials (a .bsdf file's arrays): a Lambertian table gives what "diffuse" gives; a
+# clear coat over a matt base (mirror part 0.3, Lambertian 0.4) gives the same with every method –
+# its mirror events are deltas in the weights of the bidirectional method; sample draws what eval says
+def table(reflectance, albedo, j=18, k=90, p=72):
+    theta_in = np.deg2rad(np.arange(0.0, 90.0, 90.0 / j))
+    return {"nm": [550.0], "theta_in": theta_in, "theta_edges": np.deg2rad(np.linspace(0, 90, k + 1)),
+            "phi_edges": np.deg2rad(np.linspace(0, 180, p + 1)), "reflectance": np.full((j, 1), reflectance),
+            "transmittance": np.zeros((j, 1)), "brdf": np.full((j, 1, k, p), albedo / math.pi)}
+
+
+tab_rows = MATERIALS + [{"name": "white table", "kind": "tabulated", "table": table(0.0, 0.6)},
+                        {"name": "coat", "kind": "tabulated", "table": table(0.3, 0.4)},
+                        {"name": "lacquer", "kind": "tabulated", "table": table(0.05, 0.0)}]
+WHITE_T, COAT, LACQUER = 14, 15, 16
+assert "tabulated" in pt.KINDS and "tabulated" in pt.FEATURES
+probe = scene_of([wall], [WHITE], [point((0, 0, 50))], rows=tab_rows)
+for kind, albedo in ((WHITE_T, 0.6), (COAT, 0.7)):
+    for towards in ((0.3, 0.0, 0.954), (0.8, 0.0, 0.6), (0.0, 0.0, 1.0), (0.5, 0.5, -0.707)):
+        out_ = np.asarray(towards) / np.linalg.norm(towards)
+        for radiance in (True, False):
+            wi, weight, dens = probe.sample_material(kind, up_, out_, 20_000, SEED, radiance)
+            diffuse = dens > 0
+            f, forward, _ = probe.eval_material(kind, up_, out_, wi[diffuse], radiance)
+            assert np.allclose(forward, dens[diffuse], rtol=1e-9)
+            assert np.allclose(f * np.abs(wi[diffuse, 2]) / dens[diffuse], weight[diffuse], rtol=1e-9)
+            if not radiance:
+                assert abs(weight.mean() - albedo) < 0.02, (kind, towards, weight.mean())
+            if kind == COAT:
+                mirror = (dens == 0) & (weight > 0)
+                assert abs(mirror.mean() - 0.3 / 0.7) < 0.015 and np.allclose(wi[mirror], out_ * [-1, -1, 1])
+lamp_down = rect((-10, -10, 80), (0, 20, 0), (20, 0, 0))
+floor_up = rect((-100, -100, 0), (200, 0, 0), (0, 200, 0))
+ceiling = rect((-100, -100, 100), (0, 200, 0), (200, 0, 0))
+up_light = {}
+for m in (WHITE, WHITE_T, COAT):
+    scene = scene_of([floor_up, lamp_down, ceiling], [m, BLACK, BLACK], [{"name": "a", "flux": 1.0, "entities": [1]}],
+                     rows=tab_rows)
+    sensor = pt.TexelSensor(scene, [2], 2)
+    up_light[m] = {method: values(scene, sensor, method, 200_000 if method == "light" else 100_000, 4).sum()
+                   for method in METHODS}
+assert abs(up_light[WHITE_T]["light"] / up_light[WHITE]["light"] - 1) < 0.02, up_light
+for m in (WHITE_T, COAT):
+    for method in ("path", "bidir"):
+        assert abs(up_light[m][method] / up_light[m]["light"] - 1) < 0.04, (m, method, up_light[m])
+assert not probe.sample_material(LACQUER, up_, (0.3, 0.0, 0.954), 10, SEED)[2].any()   # only a mirror: specular
+
 print(f"ok ({time.time() - started:.1f} s)")

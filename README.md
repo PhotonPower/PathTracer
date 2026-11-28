@@ -16,7 +16,7 @@ describes the model; this file describes the library.
 | NURBS | `src/core.cpp` | curves and surfaces of the `.nfcad` format, points and first derivatives |
 | Mesh | `src/mesh.cpp` | every face tessellated in its surface parameters to a chordal tolerance; trimming as a mask over (u, v) tested at every hit; face and texel areas over the same mask; the exact surface normal where a ray meets a curved face (Newton) |
 | BVH | `src/bvh.cpp`, header | surface area heuristic; nearest hit and any hit with a filter |
-| Materials | `src/material.cpp` | absorber, diffuse (with transmission), mirror, glossy, glass, detector, metal and frosted (GGX); by wavelength: index (Abbe number), reflectance, absorption |
+| Materials | `src/material.cpp` | absorber, diffuse (with transmission), mirror, glossy, glass, detector, metal and frosted (GGX); by wavelength: index (Abbe number), reflectance, absorption; tabulated BSDFs (`"kind": "tabulated"` with a `"table"`: mirror reflection and refraction plus a diffuse BRDF / BTDF over the incidence angle and the wavelength, the data of a `.bsdf` file of RTT-Fusion's `rtt_fusion.material`; `FEATURES` contains `"tabulated"` from 0.4.0) |
 | Sources | `src/scene.cpp`, `src/photometry.cpp` | surfaces (cone or a measured distribution), points, curves (thin wires); line spectra; luminaire files (IES LM-63, EULUMDAT) |
 | Scene | `src/scene.cpp` | closed bodies oriented by counting crossings; glass bodies that touch or lie inside one another |
 | Sensors | `src/sensor.cpp` | textures on faces, pinhole and lens camera; shares of the samples per texel / pixel that adapt |
