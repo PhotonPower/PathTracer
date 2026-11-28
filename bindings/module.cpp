@@ -135,7 +135,8 @@ Method method_from(const std::string& name) {
 
 PYBIND11_MODULE(_core, m) {
   m.doc() = "PathTracer kernel (C++): light transport on trimmed NURBS geometry";
-  m.attr("KINDS") = std::vector<std::string>(kKindNames, kKindNames + 8);
+  m.attr("KINDS") = std::vector<std::string>(kKindNames, kKindNames + kKinds);
+  m.attr("FEATURES") = py::make_tuple("tabulated");
   m.attr("METHODS") = std::vector<std::string>{"light", "path", "bidir", "photon"};
 
   py::class_<Mesh>(m, "Mesh")
@@ -226,7 +227,7 @@ PYBIND11_MODULE(_core, m) {
           r.name = get<std::string>(d, "name", "");
           const auto kind = get<std::string>(d, "kind", "diffuse");
           r.kind = -1;
-          for (int k = 0; k < 8; ++k)
+          for (int k = 0; k < kKinds; ++k)
             if (kind == kKindNames[k]) r.kind = k;
           if (r.kind < 0) throw std::invalid_argument("material '" + r.name + "': unknown kind '" + kind + "'");
           r.reflectance = get<double>(d, "reflectance", 0.0);
@@ -236,6 +237,20 @@ PYBIND11_MODULE(_core, m) {
           r.absorption = get<double>(d, "absorption", 0.0);
           r.abbe = get<double>(d, "abbe", 0.0);
           r.spectrum = pairs_from(d, "spectrum");
+          if (r.kind == kTabulated && d.contains("table") && !d["table"].is_none()) {
+            const auto tb = d["table"].cast<py::dict>();
+            auto flat = [&](const char* key) {  // any array or nested list, flattened row-major
+              std::vector<double> out;
+              if (!tb.contains(key) || tb[key].is_none()) return out;
+              const auto a = py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(tb[key]);
+              if (!a) throw std::invalid_argument("material '" + r.name + "': " + key + " is not numeric");
+              out.assign(a.data(), a.data() + a.size());
+              return out;
+            };
+            r.table = {flat("nm"),      flat("theta_in"),      flat("theta_edges"), flat("phi_edges"),
+                       flat("reflectance"), flat("transmittance"), flat("brdf"),     flat("btdf"),
+                       flat("index_behind")};
+          }
           rows.push_back(std::move(r));
         }
         std::vector<SourceSpec> specs;

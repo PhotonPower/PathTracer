@@ -127,11 +127,13 @@ void walk(const Scene& sc, const Sensor* sensor, Path& path, Vec3 d, double beta
     vx.pf = pdf * std::abs(cs) / dist2;
     vx.outside = outside;
     vx.spec = mats.specular(m) || straight;
+    vx.delta = vx.spec;
     path.len = k + 1;
     if (k == kmax - 1) break;
     Vec3 wi;
     double weight, pd;
     mats.sample(m, ns, -d, rng, radiance, ch, outside, straight, wi, weight, pd);
+    vx.delta = vx.spec || (pd == 0 && weight > 0);  // a tabulated material's mirror or refraction
     double f, p_fwd, p_rev;
     mats.eval(m, ns, -d, wi, ch, true, outside, f, p_fwd, p_rev);
     prev.pr = p_rev * path.cos(k - 1, d) / dist2;
@@ -247,7 +249,8 @@ double mis_weight(const Scene& sc, const Sensor& sensor, const Path& L, const Pa
   }
   // specular vertices: their directions are certain – the densities cancel, and no connection ends on them
   for (int i = 1; i < n - 1; ++i) {
-    spec[i] = i < s ? L.v[i].spec : E->v[n - 1 - i].spec;
+    if (s >= 1 && t >= 1 && (i == s - 1 || i == s)) continue;  // the ends of this connection scatter into it
+    spec[i] = i < s ? L.v[i].delta : E->v[n - 1 - i].delta;
     if (spec[i]) {
       pf[i + 1] = 1.0;
       pr[i - 1] = 1.0;

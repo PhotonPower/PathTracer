@@ -18,7 +18,8 @@ struct Vertex {
   int src = -1;
   int entity = -1;  // the surface's entity (-1: vertex 0)
   double beta = 0, pf = 0, pr = 0, outside = 1;
-  bool spec = false;
+  bool spec = false;   // the material is specular (nothing connects here)
+  bool delta = false;  // the direction leaving was certain (mirror, refraction, a straight pass)
 };
 
 struct Crossing {

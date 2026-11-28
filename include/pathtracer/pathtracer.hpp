@@ -183,14 +183,26 @@ class Bvh {
 };
 
 // ---------------------------------------------------------------------------- materials
-enum Kind { kAbsorber, kDiffuse, kMirror, kGlossy, kGlass, kDetector, kMetal, kFrosted };
-extern const char* const kKindNames[8];
+enum Kind { kAbsorber, kDiffuse, kMirror, kGlossy, kGlass, kDetector, kMetal, kFrosted, kTabulated };
+constexpr int kKinds = 9;
+extern const char* const kKindNames[kKinds];
+
+/// A tabulated BSDF (kind "tabulated", the data of a .bsdf file; see the Python kernel's
+/// pt_table.py): on a grid of incidence angles theta_in (J) and wavelengths nm (L), the coherent
+/// reflectance and transmittance (J x L) and the diffuse BRDF / BTDF (J x L x K x P, empty: none)
+/// as mean values in bins of (theta_o, delta_phi) with the edges theta_edges (K + 1, 0 … pi/2) and
+/// phi_edges (P + 1, 0 … pi); index_behind (L, empty without transmission). Row-major arrays.
+struct Table {
+  std::vector<double> nm, theta_in, theta_edges, phi_edges;
+  std::vector<double> reflectance, transmittance, brdf, btdf, index_behind;
+};
 
 struct Material {
   std::string name;
   int kind = kDiffuse;
   double reflectance = 0, transmittance = 0, roughness = 0.2, ior = 1.5, absorption = 0, abbe = 0;
   std::vector<std::pair<double, double>> spectrum;  // (nm, value): reflectance or (glass) absorption
+  Table table;                                      // kind tabulated
 };
 
 class Materials {
@@ -200,7 +212,12 @@ class Materials {
   std::size_t size() const { return rows_.size(); }
   const Material& row(int m) const { return rows_[m]; }
   int kind(int m) const { return rows_[m].kind; }
-  bool specular(int m) const { return rows_[m].kind == kMirror || rows_[m].kind == kGlass; }
+  /// Materials that scatter only into single directions (nothing connects there): mirror, glass and
+  /// a tabulated material without a diffuse part. A tabulated material with both parts is not, but its
+  /// mirror and refraction events are (sample() gives pdf 0 with a weight).
+  bool specular(int m) const {
+    return rows_[m].kind == kMirror || rows_[m].kind == kGlass || (rows_[m].kind == kTabulated && !tabs_[m].diffuse);
+  }
   bool glassy(int m) const { return rows_[m].kind == kGlass || rows_[m].kind == kFrosted; }
   double ior(int m, int channel) const { return ior_[m * channels_ + channel]; }
   double rho(int m, int channel) const { return rho_[m * channels_ + channel]; }
@@ -214,9 +231,27 @@ class Materials {
               bool straight, Vec3& wi, double& weight, double& pdf) const;
 
  private:
+  /// A tabulated material resampled to the channels: R, T [j x c]; f [lobe][j x c x bin] (lobe 0:
+  /// reflection, 1: transmission); their powers s [lobe][j x c]; the cumulative distributions over
+  /// the bins cdf [lobe][j x c x bin] (each row ends with 1); the index behind [c]; the bins' weights.
+  struct Tab {
+    bool diffuse = false;
+    int J = 0, C = 0, K = 0, P = 0;
+    std::vector<double> theta_in, theta_edges, phi_edges, sin2_edges, weights;
+    std::vector<double> r, t, nb;
+    std::vector<double> f[2], s[2], cdf[2];
+  };
+  void tab_channels(int m, const std::vector<double>& nm);
+  void tab_row(const Tab& tb, double cos_in, int& j, int& j1, double& w) const;
+  int tab_bin(const Tab& tb, double theta_o, double dphi) const;
+  double tab_f(const Tab& tb, const Vec3& n, const Vec3& a, const Vec3& b, int c) const;
+  double tab_density(const Tab& tb, const Vec3& n, const Vec3& a, const Vec3& b, int c) const;
+  void tab_energies(const Tab& tb, double cos_in, int c, double& r, double& t, double& sr, double& st) const;
+
   std::vector<Material> rows_;
   std::vector<double> exponent_, alpha_;
   std::vector<double> ior_, rho_, absorb_;  // [material x channel]
+  std::vector<Tab> tabs_;                   // per material (empty unless tabulated)
   int channels_ = 1;
 };
 

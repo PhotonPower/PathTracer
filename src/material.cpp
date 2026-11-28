@@ -7,7 +7,8 @@
 
 namespace pt {
 
-const char* const kKindNames[8] = {"absorber", "diffuse", "mirror", "glossy", "glass", "detector", "metal", "frosted"};
+const char* const kKindNames[kKinds] = {"absorber", "diffuse", "mirror", "glossy",   "glass",
+                                        "detector", "metal",   "frosted", "tabulated"};
 
 namespace {
 
@@ -54,6 +55,40 @@ Vec3 cosine(const Vec3& axis, double u1, double u2, double& cos) {
   return around(axis, cos, 2 * kPi * u2);
 }
 
+/// Index i with g[i] <= x < g[i + 1], clamped to 0 … size - 2.
+int interval(const std::vector<double>& g, double x) {
+  const auto it = std::upper_bound(g.begin(), g.end(), x);
+  const int i = static_cast<int>(it - g.begin()) - 1;
+  return std::clamp(i, 0, static_cast<int>(g.size()) - 2);
+}
+
+/// Azimuth of b from the forward side of the plane of incidence of a (0 … pi).
+double azimuth(const Vec3& n, const Vec3& a, const Vec3& b, double ca, double cb) {
+  const Vec3 at = a - n * ca, bt = b - n * cb;
+  const double la = norm(at), lb = norm(bt);
+  if (!(la > 1e-12) || !(lb > 1e-12)) return 0.0;
+  return std::acos(std::clamp(-dot(at, bt) / (la * lb), -1.0, 1.0));
+}
+
+void check_table(const Table& t, const std::string& who) {
+  const std::size_t L = t.nm.size(), J = t.theta_in.size();
+  if (L == 0 || J == 0 || t.theta_edges.size() < 2 || t.phi_edges.size() < 2)
+    throw std::invalid_argument(who + ": a tabulated material needs its table");
+  const std::size_t K = t.theta_edges.size() - 1, P = t.phi_edges.size() - 1;
+  if (t.reflectance.size() != J * L || t.transmittance.size() != J * L)
+    throw std::invalid_argument(who + ": reflectance and transmittance need (J, L) values");
+  for (const auto* f : {&t.brdf, &t.btdf})
+    if (!f->empty() && f->size() != J * L * K * P)
+      throw std::invalid_argument(who + ": brdf and btdf need (J, L, K, P) values");
+  bool through = !t.btdf.empty();
+  for (double v : t.transmittance) through = through || v > 0;
+  if (through && t.index_behind.size() != L)
+    throw std::invalid_argument(who + ": transmission needs the index behind");
+  for (const auto* g : {&t.nm, &t.theta_in, &t.theta_edges, &t.phi_edges})
+    for (std::size_t i = 1; i < g->size(); ++i)
+      if (!((*g)[i] > (*g)[i - 1])) throw std::invalid_argument(who + ": the grids of the table must increase");
+}
+
 }  // namespace
 
 Materials::Materials(std::vector<Material> rows) : rows_(std::move(rows)) {
@@ -64,7 +99,8 @@ Materials::Materials(std::vector<Material> rows) : rows_(std::move(rows)) {
     if (r.name.empty()) throw std::invalid_argument("a material has no name");
     for (std::size_t j = 0; j < k; ++j)
       if (rows_[j].name == r.name) throw std::invalid_argument(who + " is defined twice");
-    if (r.kind < 0 || r.kind > kFrosted) throw std::invalid_argument(who + ": unknown kind");
+    if (r.kind < 0 || r.kind >= kKinds) throw std::invalid_argument(who + ": unknown kind");
+    if (r.kind == kTabulated) check_table(r.table, who);
     const bool glassy = r.kind == kGlass || r.kind == kFrosted;
     if (r.kind != kDiffuse) r.transmittance = 0;
     if (r.reflectance < 0 || r.transmittance < 0 || r.reflectance + r.transmittance > 1 + 1e-12)
@@ -85,7 +121,129 @@ Materials::Materials(std::vector<Material> rows) : rows_(std::move(rows)) {
     exponent_.push_back(2.0 / (rough * rough) - 2.0);
     alpha_.push_back(std::max(r.roughness * r.roughness, 1e-4));
   }
+  tabs_.resize(rows_.size());
   set_wavelengths({587.56});
+}
+
+// ------------------------------------------------------------------------------ tabulated
+void Materials::tab_channels(int m, const std::vector<double>& nm) {
+  const Table& tb = rows_[m].table;
+  Tab& out = tabs_[m];
+  const int J = static_cast<int>(tb.theta_in.size()), L = static_cast<int>(tb.nm.size());
+  const int K = static_cast<int>(tb.theta_edges.size()) - 1, P = static_cast<int>(tb.phi_edges.size()) - 1;
+  const int C = static_cast<int>(nm.size()), KP = K * P;
+  out.J = J;
+  out.C = C;
+  out.K = K;
+  out.P = P;
+  out.theta_in = tb.theta_in;
+  out.theta_edges = tb.theta_edges;
+  out.phi_edges = tb.phi_edges;
+  out.sin2_edges.resize(K + 1);
+  for (int k = 0; k <= K; ++k) out.sin2_edges[k] = std::pow(std::sin(tb.theta_edges[k]), 2);
+  out.weights.resize(KP);
+  for (int k = 0; k < K; ++k)
+    for (int p = 0; p < P; ++p)
+      out.weights[k * P + p] =
+          (out.sin2_edges[k + 1] - out.sin2_edges[k]) * (tb.phi_edges[p + 1] - tb.phi_edges[p]);
+  // linear in the wavelength, constant outside: (index, weight) per channel
+  std::vector<int> li(C);
+  std::vector<double> lw(C);
+  for (int c = 0; c < C; ++c) {
+    if (L == 1) {
+      li[c] = 0;
+      lw[c] = 0;
+      continue;
+    }
+    li[c] = interval(tb.nm, nm[c]);
+    lw[c] = std::clamp((nm[c] - tb.nm[li[c]]) / (tb.nm[li[c] + 1] - tb.nm[li[c]]), 0.0, 1.0);
+  }
+  auto along = [&](const std::vector<double>& a, int j, int c, int inner, int count) {
+    const int i0 = li[c], i1 = L == 1 ? 0 : li[c] + 1;
+    return a[(j * L + i0) * count + inner] * (1 - lw[c]) + a[(j * L + i1) * count + inner] * lw[c];
+  };
+  out.r.assign(J * C, 0.0);
+  out.t.assign(J * C, 0.0);
+  for (int j = 0; j < J; ++j)
+    for (int c = 0; c < C; ++c) {
+      out.r[j * C + c] = along(tb.reflectance, j, c, 0, 1);
+      out.t[j * C + c] = along(tb.transmittance, j, c, 0, 1);
+    }
+  out.nb.assign(C, 1.0);
+  if (!tb.index_behind.empty())
+    for (int c = 0; c < C; ++c) {
+      const int i0 = li[c], i1 = L == 1 ? 0 : li[c] + 1;
+      out.nb[c] = tb.index_behind[i0] * (1 - lw[c]) + tb.index_behind[i1] * lw[c];
+    }
+  out.diffuse = false;
+  for (int lobe = 0; lobe < 2; ++lobe) {
+    const std::vector<double>& src = lobe == 0 ? tb.brdf : tb.btdf;
+    out.f[lobe].assign(static_cast<std::size_t>(J) * C * KP, 0.0);
+    out.s[lobe].assign(J * C, 0.0);
+    out.cdf[lobe].assign(static_cast<std::size_t>(J) * C * KP, 0.0);
+    for (int j = 0; j < J; ++j)
+      for (int c = 0; c < C; ++c) {
+        double* f = &out.f[lobe][(static_cast<std::size_t>(j) * C + c) * KP];
+        double* cum = &out.cdf[lobe][(static_cast<std::size_t>(j) * C + c) * KP];
+        double total = 0;
+        for (int b = 0; b < KP; ++b) {
+          f[b] = src.empty() ? 0.0 : along(src, j, c, b, KP);
+          total += f[b] * out.weights[b];
+          cum[b] = total;
+        }
+        out.s[lobe][j * C + c] = total;
+        for (int b = 0; b < KP; ++b) cum[b] = total > 0 ? cum[b] / total : (b + 1.0) / KP;
+        if (total > 0) out.diffuse = true;
+      }
+  }
+}
+
+void Materials::tab_row(const Tab& tb, double cos_in, int& j, int& j1, double& w) const {
+  const double theta = std::acos(std::clamp(std::abs(cos_in), 0.0, 1.0));
+  if (tb.J == 1) {
+    j = j1 = 0;
+    w = 0;
+    return;
+  }
+  j = interval(tb.theta_in, theta);
+  j1 = j + 1;
+  w = std::clamp((theta - tb.theta_in[j]) / (tb.theta_in[j1] - tb.theta_in[j]), 0.0, 1.0);
+}
+
+int Materials::tab_bin(const Tab& tb, double theta_o, double dphi) const {
+  return interval(tb.theta_edges, theta_o) * tb.P + interval(tb.phi_edges, dphi);
+}
+
+void Materials::tab_energies(const Tab& tb, double cos_in, int c, double& r, double& t, double& sr,
+                             double& st) const {
+  int j, j1;
+  double w;
+  tab_row(tb, cos_in, j, j1, w);
+  auto lerp = [&](const std::vector<double>& a) { return a[j * tb.C + c] * (1 - w) + a[j1 * tb.C + c] * w; };
+  r = lerp(tb.r);
+  t = lerp(tb.t);
+  sr = lerp(tb.s[0]);
+  st = lerp(tb.s[1]);
+}
+
+double Materials::tab_f(const Tab& tb, const Vec3& n, const Vec3& a, const Vec3& b, int c) const {
+  const double ca = dot(n, a), cb = dot(n, b);
+  const int lobe = ca * cb < 0 ? 1 : 0;
+  int j, j1;
+  double w;
+  tab_row(tb, ca, j, j1, w);
+  const int bin = tab_bin(tb, std::acos(std::clamp(std::abs(cb), 0.0, 1.0)), azimuth(n, a, b, ca, cb));
+  const std::size_t KP = static_cast<std::size_t>(tb.K) * tb.P;
+  const auto& f = tb.f[lobe];
+  return f[(static_cast<std::size_t>(j) * tb.C + c) * KP + bin] * (1 - w) +
+         f[(static_cast<std::size_t>(j1) * tb.C + c) * KP + bin] * w;
+}
+
+double Materials::tab_density(const Tab& tb, const Vec3& n, const Vec3& a, const Vec3& b, int c) const {
+  double r, t, sr, st;
+  tab_energies(tb, dot(n, a), c, r, t, sr, st);
+  const double total = r + t + sr + st;
+  return total > 0 ? tab_f(tb, n, a, b, c) * std::abs(dot(n, b)) / total : 0.0;
 }
 
 void Materials::set_wavelengths(const std::vector<double>& nm) {
@@ -119,6 +277,7 @@ void Materials::set_wavelengths(const std::vector<double>& nm) {
       (glassy(static_cast<int>(m)) ? absorb_ : rho_)[m * channels_ + k] = value;
       if (glassy(static_cast<int>(m))) rho_[m * channels_ + k] = r.reflectance;
     }
+    if (r.kind == kTabulated) tab_channels(static_cast<int>(m), nm);
   }
 }
 
@@ -128,6 +287,13 @@ void Materials::eval(int m, const Vec3& n, const Vec3& wo, const Vec3& wi, int c
   const int kind = rows_[m].kind;
   const double co = dot(n, wo), ci = dot(n, wi);
   const bool same = co * ci > 0;
+  if (kind == kTabulated) {  // the diffuse part (mirror and refraction are deltas)
+    const Tab& tb = tabs_[m];
+    f = radiance ? tab_f(tb, n, wi, wo, channel) : tab_f(tb, n, wo, wi, channel);  // the light goes a -> b
+    p_fwd = tab_density(tb, n, wo, wi, channel);
+    p_rev = tab_density(tb, n, wi, wo, channel);
+    return;
+  }
   if (kind == kDiffuse) {
     const double rho_ = rho(m, channel), tau = rows_[m].transmittance;
     const double part = same ? rho_ : tau, total = rho_ + tau;
@@ -196,6 +362,63 @@ void Materials::sample(int m, const Vec3& n, const Vec3& wo, Rng& rng, bool radi
   const int kind = rows_[m].kind;
   const double co = dot(n, wo);
   const double side = co >= 0 ? 1.0 : -1.0;
+  if (kind == kTabulated) {  // mirror, refraction, diffuse reflection or transmission, by power
+    const Tab& tb = tabs_[m];
+    const Vec3 ns = n * side;
+    const double aco = std::abs(co);
+    double r, t, sr, st;
+    tab_energies(tb, co, channel, r, t, sr, st);
+    const double total = r + t + sr + st;
+    if (!(total > 0)) return;
+    const double x = u1 * total;
+    if (x < r) {
+      wi = ns * (2 * aco) - wo;
+      weight = total;
+      return;
+    }
+    if (x < r + t) {  // front side -> into the index behind; back side -> out again
+      const double eta = side > 0 ? 1.0 / tb.nb[channel] : tb.nb[channel];
+      const double sin2 = eta * eta * (1 - aco * aco);
+      if (sin2 >= 1) {
+        wi = ns * (2 * aco) - wo;
+        weight = total;
+      } else {
+        wi = wo * (-eta) + ns * (eta * aco - std::sqrt(1 - sin2));
+        weight = total * (radiance ? eta * eta : 1.0);
+      }
+      return;
+    }
+    const int lobe = x < r + t + sr ? 0 : 1;
+    int j, j1;
+    double w;
+    tab_row(tb, co, j, j1, w);
+    const double s0 = tb.s[lobe][j * tb.C + channel] * (1 - w), s1 = tb.s[lobe][j1 * tb.C + channel] * w;
+    const int row = u2 * (s0 + s1) < s0 ? j : j1;
+    const int KP = tb.K * tb.P;
+    const double* cum = &tb.cdf[lobe][(static_cast<std::size_t>(row) * tb.C + channel) * KP];
+    const double u4 = rng.next(), u5 = rng.next(), u6 = rng.next();
+    const int bin = std::min(static_cast<int>(std::upper_bound(cum, cum + KP, u3) - cum), KP - 1);
+    const int k = bin / tb.P, p = bin % tb.P;
+    const double sin2_o = tb.sin2_edges[k] + (tb.sin2_edges[k + 1] - tb.sin2_edges[k]) * u4;
+    double dphi = tb.phi_edges[p] + (tb.phi_edges[p + 1] - tb.phi_edges[p]) * u5;
+    if (u6 >= 0.5) dphi = -dphi;
+    const double sin_o = std::sqrt(sin2_o), cos_o = std::sqrt(std::max(0.0, 1 - sin2_o));
+    // ex: towards wo in the tangent plane (any tangent at normal incidence), ey = ns x ex
+    Vec3 ex = wo - ns * aco;
+    const double length = norm(ex);
+    if (length > 1e-12) {
+      ex = ex / length;
+    } else {
+      Vec3 b;
+      frame(ns, ex, b);
+    }
+    const Vec3 ey = cross(ns, ex);
+    wi = ex * (-sin_o * std::cos(dphi)) + ey * (sin_o * std::sin(dphi)) + ns * (lobe == 1 ? -cos_o : cos_o);
+    pdf = tab_density(tb, n, wo, wi, channel);
+    const double f = radiance ? tab_f(tb, n, wi, wo, channel) : tab_f(tb, n, wo, wi, channel);
+    weight = pdf > 0 ? f * std::abs(dot(n, wi)) / pdf : 0.0;
+    return;
+  }
   if (kind == kDiffuse) {
     const double rho_ = rho(m, channel), tau = rows_[m].transmittance, total = rho_ + tau;
     const bool reflect = u3 * total < rho_;
