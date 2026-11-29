@@ -183,8 +183,21 @@ class Bvh {
 };
 
 // ---------------------------------------------------------------------------- materials
-enum Kind { kAbsorber, kDiffuse, kMirror, kGlossy, kGlass, kDetector, kMetal, kFrosted, kTabulated };
-constexpr int kKinds = 9;
+enum Kind { kAbsorber, kDiffuse, kMirror, kGlossy, kGlass, kDetector, kMetal, kFrosted, kTabulated, kPattern };
+constexpr int kKinds = 10;
+
+/// A pattern material (kind "pattern", see the Python kernel's pt_bsdf.py): materials a and b
+/// over the faces' normalised (u, v), a with the weight w(u, v): checker (repeat_u x repeat_v
+/// squares), stripes (repeat_u stripes across u or v with the share duty of a) or an image (grey
+/// values 0 … 1, rows from v = 1 down to v = 0, columns u from 0 to 1; bilinear).
+struct Pattern {
+  std::string a, b;           // names of the two materials
+  int type = 0;               // 0 checker, 1 stripes, 2 image
+  double repeat_u = 8, repeat_v = 8, duty = 0.5;
+  bool across_v = false;
+  int width = 0, height = 0;
+  std::vector<double> image;  // height x width, row-major
+};
 extern const char* const kKindNames[kKinds];
 
 /// A tabulated BSDF (kind "tabulated", the data of a .bsdf file; see the Python kernel's
@@ -203,6 +216,7 @@ struct Material {
   double reflectance = 0, transmittance = 0, roughness = 0.2, ior = 1.5, absorption = 0, abbe = 0;
   std::vector<std::pair<double, double>> spectrum;  // (nm, value): reflectance or (glass) absorption
   Table table;                                      // kind tabulated
+  Pattern pattern;                                  // kind pattern
 };
 
 class Materials {
@@ -219,6 +233,11 @@ class Materials {
     return rows_[m].kind == kMirror || rows_[m].kind == kGlass || (rows_[m].kind == kTabulated && !tabs_[m].diffuse);
   }
   bool glassy(int m) const { return rows_[m].kind == kGlass || rows_[m].kind == kFrosted; }
+  /// The material at a hit on a face of material m: m itself, or for a pattern a with the
+  /// probability w(u, v), else b (unbiased for every method: the choice depends on the point only).
+  int pick(int m, double u, double v, Rng& rng) const;
+  /// w(u, v) of the pattern material m.
+  double pattern_weight(int m, double u, double v) const;
   double ior(int m, int channel) const { return ior_[m * channels_ + channel]; }
   double rho(int m, int channel) const { return rho_[m * channels_ + channel]; }
   double absorbs(int m, int channel) const { return absorb_[m * channels_ + channel]; }
@@ -252,6 +271,7 @@ class Materials {
   std::vector<double> exponent_, alpha_;
   std::vector<double> ior_, rho_, absorb_;  // [material x channel]
   std::vector<Tab> tabs_;                   // per material (empty unless tabulated)
+  std::vector<int> pattern_a_, pattern_b_;  // per material (-1 unless a pattern)
   int channels_ = 1;
 };
 

@@ -675,4 +675,33 @@ try:
 except ValueError as e:
     assert "for each ray" in str(e), e
 
+# ---- pattern materials: a white/black checker floor sends up half of what a white floor sends, a
+# grey image of 0.25 a quarter – with every method (the choice at each hit is unbiased)
+assert "patterns" in pt.FEATURES
+pat_rows = MATERIALS + [
+    {"name": "board", "kind": "pattern", "a": "white", "b": "black",
+     "pattern": {"type": "checker", "repeat_u": 4, "repeat_v": 4}},
+    {"name": "grey", "kind": "pattern", "a": "white", "b": "black",
+     "pattern": {"type": "image", "image": np.full((3, 3), 0.25)}},
+    {"name": "lines", "kind": "pattern", "a": "white", "b": "black",
+     "pattern": {"type": "stripes", "repeat_u": 5, "duty": 0.3, "across": "v"}}]
+BOARD, GREY_P, LINES = 14, 15, 16
+lamp_top = rect((-100, -100, 100), (0, 200, 0), (200, 0, 0))
+def ceiling_light(m, method, samples):
+    sc = scene_of([floor_up, lamp_top], [m, BLACK], [{"name": "lamp", "flux": 1.0, "entities": [1]}], rows=pat_rows)
+    return values(sc, pt.TexelSensor(sc, [1], 2), method, samples, 3).sum()
+white_up = ceiling_light(WHITE, "light", 400_000)
+for method in METHODS:
+    board_up = ceiling_light(BOARD, method, 400_000 if method == "light" else 200_000)
+    assert abs(board_up / white_up - 0.5) < 0.02, (method, board_up / white_up)
+assert abs(ceiling_light(GREY_P, "light", 400_000) / white_up - 0.25) < 0.015
+assert abs(ceiling_light(LINES, "light", 400_000) / white_up - 0.3) < 0.015
+for bad, message in (({"name": "bad", "kind": "pattern", "a": "white", "b": "nothing"}, "not defined"),
+                     ({"name": "bad", "kind": "pattern", "a": "white", "b": "glass"}, "cannot contain glass")):
+    try:
+        scene_of([floor_up], [BLACK], [point((0, 0, 50))], rows=MATERIALS + [bad])
+        raise AssertionError("not refused")
+    except ValueError as e:
+        assert message in str(e), e
+
 print(f"ok ({time.time() - started:.1f} s)")
