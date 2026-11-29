@@ -136,7 +136,7 @@ Method method_from(const std::string& name) {
 PYBIND11_MODULE(_core, m) {
   m.doc() = "PathTracer kernel (C++): light transport on trimmed NURBS geometry";
   m.attr("KINDS") = std::vector<std::string>(kKindNames, kKindNames + kKinds);
-  m.attr("FEATURES") = py::make_tuple("tabulated", "rays");
+  m.attr("FEATURES") = py::make_tuple("tabulated", "rays", "patterns");
   m.attr("METHODS") = std::vector<std::string>{"light", "path", "bidir", "photon"};
 
   py::class_<Mesh>(m, "Mesh")
@@ -237,6 +237,30 @@ PYBIND11_MODULE(_core, m) {
           r.absorption = get<double>(d, "absorption", 0.0);
           r.abbe = get<double>(d, "abbe", 0.0);
           r.spectrum = pairs_from(d, "spectrum");
+          if (r.kind == kPattern) {  // two materials over (u, v)
+            r.pattern.a = get<std::string>(d, "a", "");
+            r.pattern.b = get<std::string>(d, "b", "");
+            if (d.contains("pattern") && !d["pattern"].is_none()) {
+              const auto pd = d["pattern"].cast<py::dict>();
+              const auto type = get<std::string>(pd, "type", "checker");
+              r.pattern.type = type == "checker" ? 0 : type == "stripes" ? 1 : type == "image" ? 2 : -1;
+              r.pattern.repeat_u = get<double>(pd, "repeat_u", 8.0);
+              r.pattern.repeat_v = get<double>(pd, "repeat_v", 8.0);
+              r.pattern.duty = get<double>(pd, "duty", 0.5);
+              const auto across = get<std::string>(pd, "across", "u");
+              if (across != "u" && across != "v")
+                throw std::invalid_argument("material '" + r.name + "': repeats above 0, duty in 0 … 1, stripes across u or v");
+              r.pattern.across_v = across == "v";
+              if (pd.contains("image") && !pd["image"].is_none()) {
+                const auto img = py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(pd["image"]);
+                if (!img || img.ndim() != 2)
+                  throw std::invalid_argument("material '" + r.name + "': the pattern's image needs grey values 0 … 1");
+                r.pattern.height = static_cast<int>(img.shape(0));
+                r.pattern.width = static_cast<int>(img.shape(1));
+                r.pattern.image.assign(img.data(), img.data() + img.size());
+              }
+            }
+          }
           if (r.kind == kTabulated && d.contains("table") && !d["table"].is_none()) {
             const auto tb = d["table"].cast<py::dict>();
             auto flat = [&](const char* key) {  // any array or nested list, flattened row-major

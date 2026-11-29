@@ -84,7 +84,7 @@ void walk(const Scene& sc, const Sensor* sensor, Path& path, Vec3 d, double beta
     if (!(cs * -dot(ng, d) > 0)) break;  // both normals must see the ray on the same side
     const Vec3 p = o + d * h.t;
     const double dist2 = dot(p - prev.p, p - prev.p);
-    const int m = sc.tri_material[h.tri];
+    const int m = mats.pick(sc.tri_material[h.tri], u, v, rng);  // a pattern: a or b at this point
     const bool glassy = sc.tri_glassy[h.tri] != 0;
     const int top = held > 0 ? media[held - 1] : -1;
     // the segment ran through the body entered last (a path that began inside one: the body it leaves)

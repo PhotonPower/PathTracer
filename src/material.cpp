@@ -7,8 +7,8 @@
 
 namespace pt {
 
-const char* const kKindNames[kKinds] = {"absorber", "diffuse", "mirror", "glossy",   "glass",
-                                        "detector", "metal",   "frosted", "tabulated"};
+const char* const kKindNames[kKinds] = {"absorber", "diffuse", "mirror",    "glossy",  "glass",
+                                        "detector", "metal",   "frosted",   "tabulated", "pattern"};
 
 namespace {
 
@@ -122,7 +122,62 @@ Materials::Materials(std::vector<Material> rows) : rows_(std::move(rows)) {
     alpha_.push_back(std::max(r.roughness * r.roughness, 1e-4));
   }
   tabs_.resize(rows_.size());
+  pattern_a_.assign(rows_.size(), -1);
+  pattern_b_.assign(rows_.size(), -1);
+  for (std::size_t k = 0; k < rows_.size(); ++k) {
+    const Material& r = rows_[k];
+    if (r.kind != kPattern) continue;
+    const std::string who = "material '" + r.name + "'";
+    const Pattern& pt = r.pattern;
+    if (pt.type < 0 || pt.type > 2) throw std::invalid_argument(who + ": pattern type (checker, stripes or image)");
+    if (!(pt.repeat_u > 0 && pt.repeat_v > 0) || pt.duty < 0 || pt.duty > 1)
+      throw std::invalid_argument(who + ": repeats above 0, duty in 0 … 1, stripes across u or v");
+    if (pt.type == 2) {
+      if (pt.width < 1 || pt.height < 1 || pt.image.size() != static_cast<std::size_t>(pt.width) * pt.height)
+        throw std::invalid_argument(who + ": the pattern's image needs grey values 0 … 1");
+      for (double g : pt.image)
+        if (!(g >= 0 && g <= 1)) throw std::invalid_argument(who + ": the pattern's image needs grey values 0 … 1");
+    }
+    for (int side = 0; side < 2; ++side) {
+      const std::string& part = side == 0 ? pt.a : pt.b;
+      int found = -1;
+      for (std::size_t j = 0; j < rows_.size(); ++j)
+        if (rows_[j].name == part) found = static_cast<int>(j);
+      if (found < 0) throw std::invalid_argument(who + ": its material '" + part + "' is not defined");
+      const int kind = rows_[found].kind;
+      if (kind == kGlass || kind == kFrosted || kind == kDetector || kind == kPattern)
+        throw std::invalid_argument(who + ": a pattern cannot contain " + kKindNames[kind] + " ('" + part + "')");
+      (side == 0 ? pattern_a_ : pattern_b_)[k] = found;
+    }
+  }
   set_wavelengths({587.56});
+}
+
+double Materials::pattern_weight(int m, double u, double v) const {
+  const Pattern& pt = rows_[m].pattern;
+  u = std::clamp(u, 0.0, 1.0);
+  v = std::clamp(v, 0.0, 1.0);
+  if (pt.type == 0) {
+    const double cu = std::floor(std::min(u * pt.repeat_u, std::ceil(pt.repeat_u) - 1e-9));
+    const double cv = std::floor(std::min(v * pt.repeat_v, std::ceil(pt.repeat_v) - 1e-9));
+    return std::fmod(cu + cv, 2.0) == 0.0 ? 1.0 : 0.0;
+  }
+  if (pt.type == 1) {
+    const double t = (pt.across_v ? v : u) * pt.repeat_u;
+    return t - std::floor(t) < pt.duty ? 1.0 : 0.0;
+  }
+  const double x = u * (pt.width - 1), y = (1 - v) * (pt.height - 1);
+  const int x0 = static_cast<int>(std::floor(x)), y0 = static_cast<int>(std::floor(y));
+  const int x1 = std::min(x0 + 1, pt.width - 1), y1 = std::min(y0 + 1, pt.height - 1);
+  const double fx = x - x0, fy = y - y0;
+  auto at = [&](int yy, int xx) { return pt.image[static_cast<std::size_t>(yy) * pt.width + xx]; };
+  return at(y0, x0) * (1 - fx) * (1 - fy) + at(y0, x1) * fx * (1 - fy) + at(y1, x0) * (1 - fx) * fy +
+         at(y1, x1) * fx * fy;
+}
+
+int Materials::pick(int m, double u, double v, Rng& rng) const {
+  if (rows_[m].kind != kPattern) return m;
+  return rng.next() < pattern_weight(m, u, v) ? pattern_a_[m] : pattern_b_[m];
 }
 
 // ------------------------------------------------------------------------------ tabulated
